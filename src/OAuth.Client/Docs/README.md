@@ -4,11 +4,7 @@ This project contains the OAuth/OIDC client previously located in HttpConnection
 
 ## Authorization server connectivity
 
-The application host starts the OAuth ping service for the OAuthService
-connection. It sends anonymous probes to the OIDC discovery endpoint derived
-from Authority. Configure intervals and the probe timeout in the
-ConnectionMonitor subsection of the OAuth settings.
-
-IOAuthClientService exposes Online and ConnectionStateChanged for that same
-connection. An HTTP response establishes reachability, including an HTTP error.
-Applications can use the reported status to decide when to start OAuth operations.
+AddOAuthClient registers the OAuth HTTP client and session services. The
+application supplies connection status tracking and schedules anonymous probes
+when it needs them. IOAuthClientService reports protocol and session failures;
+optional IOAuthSessionObserver receives invalid_grant notifications.

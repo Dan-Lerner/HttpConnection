@@ -14,7 +14,8 @@ internal enum OAuthSessionUnavailableReason
     AccessTokenMissing
 }
 
-internal abstract class OAuthException :
+/// <summary>Represents an OAuth-specific failure.</summary>
+public abstract class OAuthException :
     Exception
 {
     protected OAuthException(string message)
@@ -23,7 +24,8 @@ internal abstract class OAuthException :
     }
 }
 
-internal sealed class OAuthProtocolException :
+/// <summary>Represents an OAuth error returned by the authorization server.</summary>
+public sealed class OAuthProtocolException :
     OAuthException
 {
     internal OAuthProtocolException(
@@ -36,11 +38,14 @@ internal sealed class OAuthProtocolException :
         ErrorDescription = errorDescription;
     }
 
-    internal string Error { get; }
+    /// <summary>The OAuth error code returned by the authorization server.</summary>
+    public string Error { get; }
 
-    internal string ErrorDescription { get; }
+    /// <summary>The server-provided error description, or a fallback when absent.</summary>
+    public string ErrorDescription { get; }
 
-    internal bool IsInvalidGrant
+    /// <summary>Whether the server rejected the authorization grant or refresh token.</summary>
+    public bool IsInvalidGrant
     {
         get
         {

@@ -1,11 +1,12 @@
 using HttpConnection;
 using HttpConnection.Interfaces;
-using HttpConnection.Monitoring;
 using OAuth.Client.Interfaces;
 using ExampleWPFClient.Infrastructure.SecureStore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using System.Text.Json;
 
@@ -70,17 +71,6 @@ public static class OAuthServiceCollectionExtensions
             jsonOptions
             );
 
-        services.AddConnectionMonitor(
-            ServiceKey,
-            optionsSection.GetSection(ConnectionMonitorOptions.SECTION_NAME)
-            );
-
-        services.AddOptions<ConnectionMonitorOptions>(ServiceKey)
-            .PostConfigure<IOptions<OAuthOptions>>((monitorOptions, oauthOptions) =>
-            {
-                monitorOptions.ProbeEndpoint = oauthOptions.Value.DiscoveryEndpoint;
-            });
-
         services.AddSingleton<OAuthApiProvider>(
             static (serviceProvider) =>
             {
@@ -119,8 +109,12 @@ public static class OAuthServiceCollectionExtensions
                 var timeProvider = serviceProvider
                     .GetRequiredService<TimeProvider>();
 
-                var connectionStatus = serviceProvider
-                    .GetRequiredKeyedService<IConnectionStatusService>(ServiceKey);
+                var sessionObserver = serviceProvider
+                    .GetService<IOAuthSessionObserver>();
+
+                var logger = serviceProvider
+                    .GetService<ILogger<OAuthClientService>>()
+                    ?? NullLogger<OAuthClientService>.Instance;
 
                 return new OAuthClientService(
                     apiProvider,
@@ -129,7 +123,8 @@ public static class OAuthServiceCollectionExtensions
                     options,
                     localAuthorizationService,
                     timeProvider,
-                    connectionStatus
+                    sessionObserver,
+                    logger
                     );
             });
 

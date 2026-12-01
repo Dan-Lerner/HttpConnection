@@ -15,9 +15,13 @@ public sealed record ConnectionRequestResult(
     string? Message
     )
 {
-    /// <summary>Whether this result can be used to infer HTTP server reachability.</summary>
+    /// <summary>
+    /// Whether this result can be used to infer HTTP server reachability.
+    /// </summary>
     public bool AffectsReachability { get; init; } = true;
 
-    /// <summary>Response version when an anonymous probe started, if applicable.</summary>
-    internal long? ResponseVersionAtStart { get; init; }
+    /// <summary>
+    /// When the HTTP operation started, in UTC.
+    /// </summary>
+    public DateTimeOffset StartedAt { get; init; }
 }

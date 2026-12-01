@@ -1,7 +1,7 @@
-using HttpConnection;
 using OAuth.Client.Helpers;
 using HttpConnection.Interfaces;
 using OAuth.Client.Interfaces;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using OAuth.Contracts.Dto;
@@ -21,7 +21,9 @@ internal sealed class OAuthClientService :
     private readonly OAuthOptions _options;
     private readonly IOuterLockStatus? _outerLockStatus;
     private readonly TimeProvider _timeProvider;
-    private readonly IConnectionStatusService _connectionStatus;
+    private readonly IOAuthSessionObserver? _sessionObserver;
+    private readonly ILogger<OAuthClientService> _logger;
+    private string? _selectedIdentity;
 
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
 
@@ -36,7 +38,8 @@ internal sealed class OAuthClientService :
         IOptions<OAuthOptions> options,
         IOuterLockStatus? outerLockStatus,
         TimeProvider timeProvider,
-        IConnectionStatusService connectionStatus
+        IOAuthSessionObserver? sessionObserver,
+        ILogger<OAuthClientService> logger
         )
     {
         ArgumentNullException.ThrowIfNull(oauthProvider);
@@ -44,7 +47,7 @@ internal sealed class OAuthClientService :
         ArgumentNullException.ThrowIfNull(tokenValidator);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(timeProvider);
-        ArgumentNullException.ThrowIfNull(connectionStatus);
+        ArgumentNullException.ThrowIfNull(logger);
 
         _oauthProvider = oauthProvider;
         _tokenStore = tokenStore;
@@ -52,21 +55,14 @@ internal sealed class OAuthClientService :
         _options = options.Value;
         _outerLockStatus = outerLockStatus;
         _timeProvider = timeProvider;
-        _connectionStatus = connectionStatus;
+        _sessionObserver = sessionObserver;
+        _logger = logger;
     }
 
     #endregion
 
     #region Properties
 
-    public bool Online
-        => _connectionStatus.Online;
-
-    public event EventHandler<ConnectionStateChangedEventArgs>? ConnectionStateChanged
-    {
-        add => _connectionStatus.ConnectionStateChanged += value;
-        remove => _connectionStatus.ConnectionStateChanged -= value;
-    }
 
     private bool IsLockedOutside
         => _outerLockStatus?.Locked ?? false;
@@ -101,22 +97,13 @@ internal sealed class OAuthClientService :
 
         try
         {
+            _selectedIdentity = null;
+
             await _tokenStore
-                .SetUserAsync(
-                    identity,
-                    ct
-                    )
+                .SetUserAsync(identity, ct)
                 .ConfigureAwait(false);
 
-            bool isRefreshTokenValid = await ValidateRefreshTokenAsync(ct)
-                .ConfigureAwait(false);
-
-            if (!isRefreshTokenValid)
-            {
-                await _tokenStore
-                    .ClearAsync(ct)
-                    .ConfigureAwait(false);
-            }
+            _selectedIdentity = identity;
         }
         finally
         {
@@ -132,6 +119,8 @@ internal sealed class OAuthClientService :
         await _tokenLock
             .WaitAsync(ct)
             .ConfigureAwait(false);
+
+        SessionRejectedEventArgs? rejected = null;
 
         try
         {
@@ -155,16 +144,23 @@ internal sealed class OAuthClientService :
 
             try
             {
-                session = await RefreshSessionAsync(
-                    refreshToken,
-                    ct
-                    )
+                session = await RefreshSessionAsync(refreshToken, ct)
                     .ConfigureAwait(false);
             }
-            catch (Exception exception)
-            when (IsRefreshRejected(exception))
+            catch (OAuthProtocolException exception)
+            when (exception.IsInvalidGrant)
             {
-                return null;
+                rejected = new SessionRejectedEventArgs(
+                    _selectedIdentity,
+                    exception.Error,
+                    exception.ErrorDescription
+                    );
+
+                await _tokenStore
+                    .ClearAsync(ct)
+                    .ConfigureAwait(false);
+
+                throw;
             }
 
             TokenSession sessionToStore = IsLockedOutside
@@ -172,10 +168,7 @@ internal sealed class OAuthClientService :
                 : session;
 
             await _tokenStore
-                .SetSessionAsync(
-                    sessionToStore,
-                    ct
-                    )
+                .SetSessionAsync(sessionToStore, ct)
                 .ConfigureAwait(false);
 
             if (IsLockedOutside)
@@ -190,6 +183,9 @@ internal sealed class OAuthClientService :
         finally
         {
             _tokenLock.Release();
+
+            if (rejected != null)
+                OnSessionRejected(rejected);
         }
     }
 
@@ -278,19 +274,17 @@ internal sealed class OAuthClientService :
 
         try
         {
+            _selectedIdentity = null;
+
             await _tokenStore
-                .SetUserAsync(
-                    loginResult.Identity,
-                    ct
-                    )
+                .SetUserAsync(loginResult.Identity, ct)
                 .ConfigureAwait(false);
 
             await _tokenStore
-                .SetSessionAsync(
-                    session,
-                    ct
-                    )
+                .SetSessionAsync(session, ct)
                 .ConfigureAwait(false);
+
+            _selectedIdentity = loginResult.Identity;
         }
         finally
         {
@@ -329,6 +323,7 @@ internal sealed class OAuthClientService :
         try
         {
             refreshToken = _tokenStore.GetRefreshToken();
+            _selectedIdentity = null;
 
             await _tokenStore
                 .ClearAsync(ct)
@@ -343,10 +338,7 @@ internal sealed class OAuthClientService :
             return;
 
         await _oauthProvider
-            .RevokeRefreshTokenAsync(
-                refreshToken,
-                ct
-                )
+            .RevokeRefreshTokenAsync(refreshToken, ct)
             .ConfigureAwait(false);
     }
 
@@ -387,12 +379,19 @@ internal sealed class OAuthClientService :
             parameters);
     }
 
-    private static bool IsRefreshRejected(Exception exception)
+    private void OnSessionRejected(SessionRejectedEventArgs args)
     {
-        return exception is OAuthProtocolException
+        if (_sessionObserver == null)
+            return;
+
+        try
         {
-            IsInvalidGrant: true
-        };
+            _sessionObserver.OnSessionRejected(args);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "The OAuth session observer failed.");
+        }
     }
 
     private async Task<TokenSession> RefreshSessionAsync(
@@ -400,62 +399,15 @@ internal sealed class OAuthClientService :
         CancellationToken ct
         )
     {
-        try
-        {
-            TokenResponseDto response = await _oauthProvider
-                .RefreshAsync(
-                    previousRefreshToken,
-                    ct
-                    )
-                .ConfigureAwait(false);
+        TokenResponseDto response = await _oauthProvider
+            .RefreshAsync(previousRefreshToken, ct)
+            .ConfigureAwait(false);
 
-            return TokenSessionBuilder.Create(
-                response,
-                previousRefreshToken,
-                _timeProvider.GetUtcNow()
-                );
-        }
-        catch (Exception exception)
-        when (IsRefreshRejected(exception))
-        {
-            await _tokenStore
-                .ClearAsync(ct)
-                .ConfigureAwait(false);
-
-            throw;
-        }
-    }
-
-    private async Task<bool> ValidateRefreshTokenAsync(
-        CancellationToken ct
-        )
-    {
-        string? previousRefreshToken = _tokenStore.GetRefreshToken();
-
-        if (string.IsNullOrWhiteSpace(previousRefreshToken))
-            return false;
-
-        TokenSession session = await RefreshSessionAsync(
+        return TokenSessionBuilder.Create(
+            response,
             previousRefreshToken,
-            ct
-            )
-            .ConfigureAwait(false);
-
-        if (!session.HasRefreshToken)
-        {
-            throw OAuthExceptionFactory.CreateSessionUnavailableException(
-                OAuthSessionUnavailableReason.RefreshTokenMissing
-                );
-        }
-
-        await _tokenStore
-            .SetRefreshTokenAsync(
-                session.RefreshToken!,
-                ct
-                )
-            .ConfigureAwait(false);
-
-        return true;
+            _timeProvider.GetUtcNow()
+            );
     }
 
     #endregion

@@ -23,10 +23,6 @@ public static class HttpRestApiClientServiceCollectionExtensions
 
         services.TryAddSingleton<HttpClientBuilder>();
 
-        services.TryAddKeyedSingleton<IConnectionStatusService, ConnectionStatusService>(
-            connectionName
-            );
-
         services.AddKeyedSingleton<IHttpClientProvider, HttpClientProvider>(
             connectionName,
             (serviceProvider, serviceKey) =>
@@ -55,15 +51,15 @@ public static class HttpRestApiClientServiceCollectionExtensions
                 IHttpClientProvider clientProvider = serviceProvider
                     .GetRequiredKeyedService<IHttpClientProvider>(connectionName);
 
-                var statusService = serviceProvider
-                    .GetRequiredKeyedService<IConnectionStatusService>(connectionName);
+                var connectionObserver = serviceProvider
+                    .GetKeyedService<IConnectionObserver>(connectionName);
 
                 ILogger<HttpRestApiClient> logger = serviceProvider
                     .GetRequiredService<ILogger<HttpRestApiClient>>();
 
                 return new HttpRestApiClient(
                     clientProvider,
-                    statusService,
+                    connectionObserver,
                     logger,
                     jsonOptions
                     );
@@ -91,10 +87,6 @@ public static class HttpRestApiClientServiceCollectionExtensions
             connectionName);
 
         services.TryAddSingleton<HttpClientBuilder>();
-
-        services.TryAddKeyedSingleton<IConnectionStatusService, ConnectionStatusService>(
-            connectionName
-            );
 
         services.AddKeyedSingleton<IHttpClientProvider, HttpClientProvider>(
             connectionName,
@@ -135,8 +127,8 @@ public static class HttpRestApiClientServiceCollectionExtensions
                 IHttpClientProvider httpClientProvider = serviceProvider
                     .GetRequiredKeyedService<IHttpClientProvider>(connectionName);
 
-                var statusService = serviceProvider
-                    .GetRequiredKeyedService<IConnectionStatusService>(connectionName);
+                var connectionObserver = serviceProvider
+                    .GetKeyedService<IConnectionObserver>(connectionName);
 
                 var logger = serviceProvider
                     .GetRequiredService<ILogger<HttpRestApiClient>>();
@@ -146,7 +138,7 @@ public static class HttpRestApiClientServiceCollectionExtensions
 
                 return new HttpRestApiClient(
                     httpClientProvider,
-                    statusService,
+                    connectionObserver,
                     logger,
                     jsonOptions
                     );

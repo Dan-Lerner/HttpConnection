@@ -21,7 +21,7 @@ public sealed class HttpRestApiClient
     #region Fields
 
     private readonly IHttpClientProvider _clientProvider;
-    private readonly IConnectionStatusService? _connectionStatusService;
+    private readonly IConnectionObserver? _connectionObserver;
     private readonly ILogger<HttpRestApiClient>? _logger;
     private readonly JsonSerializerOptions _jsonOptions;
 
@@ -31,7 +31,7 @@ public sealed class HttpRestApiClient
 
     public HttpRestApiClient(
         IHttpClientProvider clientProvider,
-        IConnectionStatusService? connectionStatusService,
+        IConnectionObserver? connectionObserver,
         ILogger<HttpRestApiClient>? logger,
         JsonSerializerOptions? jsonOptions
         )
@@ -39,7 +39,7 @@ public sealed class HttpRestApiClient
         ArgumentNullException.ThrowIfNull(clientProvider);
 
         _clientProvider = clientProvider;
-        _connectionStatusService = connectionStatusService;
+        _connectionObserver = connectionObserver;
         _logger = logger;
         _jsonOptions = jsonOptions == null
             ? new JsonSerializerOptions(JsonSerializerDefaults.Web)
@@ -406,8 +406,6 @@ public sealed class HttpRestApiClient
         CancellationToken callerCt
         )
     {
-        long? responseVersionAtStart = _connectionStatusService?.Status.ResponseVersion;
-
         return await ExecuteAsync(
             (client, _, token) => SendAnonymousRequestAsync(
                 client,
@@ -416,8 +414,7 @@ public sealed class HttpRestApiClient
                 ),
             static (response, token) => response.Content.ReadAsStringAsync(token),
             timeout,
-            callerCt,
-            responseVersionAtStart
+            callerCt
             )
             .ConfigureAwait(false);
     }
@@ -501,6 +498,7 @@ public sealed class HttpRestApiClient
         {
             Content = content
         };
+
         request.Options.Set(HttpRequestExecution.Key, execution);
 
         try
@@ -530,8 +528,7 @@ public sealed class HttpRestApiClient
             sendRequest,
             readResponse,
             null,
-            ct,
-            null
+            ct
             );
     }
 
@@ -539,8 +536,7 @@ public sealed class HttpRestApiClient
         Func<HttpClient, HttpRequestExecution, CancellationToken, Task<HttpResponseMessage>> sendRequest,
         Func<HttpResponseMessage, CancellationToken, Task<T>> readResponse,
         TimeSpan? timeout,
-        CancellationToken callerCt,
-        long? responseVersionAtStart
+        CancellationToken callerCt
         )
     {
         HttpClient client = _clientProvider.Client
@@ -560,6 +556,7 @@ public sealed class HttpRestApiClient
             deadline.Token
             );
 
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         var execution = new HttpRequestExecution();
         CancellationToken requestCt = requestCancellation.Token;
         ConnectionRequestOutcome outcome = ConnectionRequestOutcome.ProcessingError;
@@ -575,6 +572,7 @@ public sealed class HttpRestApiClient
             responseAt = DateTimeOffset.UtcNow;
             statusCode = response.StatusCode;
             message = response.ReasonPhrase;
+
             requestCt.ThrowIfCancellationRequested();
 
             if (!response.IsSuccessStatusCode)
@@ -613,6 +611,7 @@ public sealed class HttpRestApiClient
                 .ConfigureAwait(false);
 
             requestCt.ThrowIfCancellationRequested();
+
             outcome = ConnectionRequestOutcome.Success;
 
             return result;
@@ -634,22 +633,33 @@ public sealed class HttpRestApiClient
 
             _logger?.LogWarning(exception, REQUEST_TIMEOUT_MESSAGE);
 
-            throw new TimeoutException(
+            var timeoutException = new TimeoutException(
                 REQUEST_TIMEOUT_MESSAGE,
                 exception
                 );
+
+            if (execution.TokenAcquisitionFailed)
+                throw new AccessTokenAcquisitionException(timeoutException);
+
+            throw timeoutException;
         }
-        catch (TimeoutException exception) when (execution.TokenAcquisitionFailed)
+        catch (AccessTokenAcquisitionException exception)
+        when (exception.IsTimeout)
         {
             outcome = ConnectionRequestOutcome.Timeout;
             message = exception.Message;
+
             _logger?.LogWarning(exception, "Access token acquisition timed out.");
+
             throw;
         }
-        catch (Exception exception) when (execution.TokenAcquisitionFailed)
+        catch (Exception exception)
+        when (execution.TokenAcquisitionFailed)
         {
             message = exception.Message;
+
             _logger?.LogWarning(exception, "Access token acquisition failed.");
+
             throw;
         }
         catch (HttpRequestException exception)
@@ -690,6 +700,7 @@ public sealed class HttpRestApiClient
         when (outcome == ConnectionRequestOutcome.ProcessingError)
         {
             message = exception.Message;
+
             throw;
         }
         finally
@@ -699,7 +710,7 @@ public sealed class HttpRestApiClient
                 responseAt,
                 statusCode,
                 message,
-                responseVersionAtStart,
+                startedAt,
                 !execution.TokenAcquisitionFailed
                 );
         }
@@ -711,10 +722,7 @@ public sealed class HttpRestApiClient
         )
     {
         T? value = await response.Content
-            .ReadFromJsonAsync<T>(
-                _jsonOptions,
-                ct
-                )
+            .ReadFromJsonAsync<T>(_jsonOptions, ct)
             .ConfigureAwait(false);
 
         if (value == null)
@@ -749,11 +757,11 @@ public sealed class HttpRestApiClient
         DateTimeOffset? responseAt,
         HttpStatusCode? statusCode,
         string? message,
-        long? responseVersionAtStart,
+        DateTimeOffset startedAt,
         bool affectsReachability
         )
     {
-        if (_connectionStatusService == null)
+        if (_connectionObserver == null)
             return;
 
         var result = new ConnectionRequestResult(
@@ -764,13 +772,13 @@ public sealed class HttpRestApiClient
             message
             )
         {
-            ResponseVersionAtStart = responseVersionAtStart,
+            StartedAt = startedAt,
             AffectsReachability = affectsReachability
         };
 
         try
         {
-            _connectionStatusService.SetResult(result);
+            _connectionObserver.OnRequestCompleted(result);
         }
         catch (Exception exception)
         {

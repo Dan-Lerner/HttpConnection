@@ -21,11 +21,6 @@ internal interface ITokenStore
         CancellationToken ct
         );
 
-    Task SetRefreshTokenAsync(
-        string token,
-        CancellationToken ct
-        );
-
     Task<bool> LoadAsync(
         CancellationToken ct
         );

@@ -111,24 +111,6 @@ internal sealed class TokenStore :
         Interlocked.Exchange(ref _session, session);
     }
 
-    public Task SetRefreshTokenAsync(
-        string token,
-        CancellationToken ct
-        )
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(token);
-
-        TokenSession? session = Session;
-
-        var updatedSession = new TokenSession(
-            session?.AccessToken,
-            token,
-            session?.AccessTokenExpiresAt ?? DateTimeOffset.MinValue
-            );
-
-        return SetSessionAsync(updatedSession, ct);
-    }
-
     public async Task<bool> LoadAsync(CancellationToken ct)
     {
         if (_persistentStorage == null)

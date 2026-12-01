@@ -37,12 +37,18 @@ internal sealed class AccessTokenHandler :
 
             cancellationToken.ThrowIfCancellationRequested();
         }
-        catch
+        catch (Exception exception)
         {
             if (request.Options.TryGetValue(HttpRequestExecution.Key, out var execution))
                 execution.TokenAcquisitionFailed = true;
 
-            throw;
+            if (exception is OperationCanceledException
+                && cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            throw new AccessTokenAcquisitionException(exception);
         }
 
         if (!string.IsNullOrWhiteSpace(token))
